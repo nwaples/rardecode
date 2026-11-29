@@ -13,7 +13,7 @@ type cipherBlockReader struct {
 	br     byteReader
 	mode   cipher.BlockMode
 	inbuf  []byte // raw input blocks not yet decrypted
-	outbuf []byte // output buffer used when output slice < block size
+	outbuf []byte // decrypted bytes not yet returned
 	block  []byte // input/output buffer for a single block
 	wbuf   []byte // lazily allocated buffer for writeToN
 }
@@ -85,116 +85,105 @@ func (cr *cipherBlockReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+func (cr *cipherBlockReader) fillWriteOutbuf(size int) error {
+	// Keep complete ciphertext blocks as decrypted outbuf data and retain a
+	// trailing partial block in inbuf for the next fill.
+	if len(cr.wbuf) < size {
+		cr.wbuf = make([]byte, size)
+	}
+	buf := cr.wbuf[:size]
+	l := copy(buf, cr.inbuf)
+	cr.inbuf = nil
+
+	var readErr error
+	emptyReads := 0
+	for l < len(buf) {
+		n, err := cr.br.Read(buf[l:])
+		if n < 0 {
+			readErr = ErrNegativeRead
+			break
+		}
+		l += n
+		if err != nil {
+			readErr = err
+			break
+		}
+		if n == 0 {
+			emptyReads++
+			if emptyReads >= maxEmptyReads {
+				readErr = io.ErrNoProgress
+				break
+			}
+		} else {
+			emptyReads = 0
+		}
+	}
+	if l == len(buf) {
+		readErr = nil
+	}
+
+	blockSize := cr.mode.BlockSize()
+	aligned := l - l%blockSize
+	if aligned < l {
+		cr.inbuf = cr.block[:copy(cr.block, buf[aligned:l])]
+		if readErr == io.EOF {
+			readErr = io.ErrUnexpectedEOF
+		}
+	}
+	if aligned > 0 {
+		cr.mode.CryptBlocks(buf[:aligned], buf[:aligned])
+		cr.outbuf = buf[:aligned]
+	}
+	return readErr
+}
+
+func (cr *cipherBlockReader) writeBufferSize(n, tot int64) int {
+	size := defaultDecryptWriteBufSize
+	blockSize := cr.mode.BlockSize()
+	size -= size % blockSize
+	if size == 0 {
+		size = blockSize
+	}
+	if n > 0 && n-tot < int64(size) {
+		todo := int(n - tot)
+		size = ((todo + blockSize - 1) / blockSize) * blockSize
+	}
+	return size
+}
+
+func (cr *cipherBlockReader) writePending(w io.Writer, limit int64) (int64, error) {
+	buf := cr.outbuf
+	if limit > 0 && int64(len(buf)) > limit {
+		buf = buf[:limit]
+	}
+	n, err := w.Write(buf)
+	if n < 0 || n > len(buf) {
+		return 0, io.ErrShortWrite
+	}
+	cr.outbuf = cr.outbuf[n:]
+	if err == nil && n != len(buf) {
+		err = io.ErrShortWrite
+	}
+	return int64(n), err
+}
+
 func (cr *cipherBlockReader) writeToN(w io.Writer, n int64) (int64, error) {
 	if n == 0 {
 		return 0, nil
 	}
 	var tot int64
-	if len(cr.outbuf) > 0 {
-		buf := cr.outbuf
-		if n > 0 && int64(len(buf)) > n {
-			buf = buf[:n]
-		}
-		nw, err := w.Write(buf)
-		if nw < 0 || nw > len(buf) {
-			return 0, io.ErrShortWrite
-		}
-		tot += int64(nw)
-		cr.outbuf = cr.outbuf[nw:]
-		if err != nil {
-			return tot, err
-		}
-		if nw != len(buf) {
-			return tot, io.ErrShortWrite
-		}
-	}
-	blockSize := cr.mode.BlockSize()
-	maxBuf := defaultDecryptWriteBufSize - defaultDecryptWriteBufSize%blockSize
-	if maxBuf == 0 {
-		maxBuf = blockSize
-	}
-
 	for n < 0 || tot < n {
-		readSize := maxBuf
-		if n > 0 && n-tot < int64(maxBuf) {
-			todo := int(n - tot)
-			readSize = ((todo + blockSize - 1) / blockSize) * blockSize
-		}
-		if len(cr.wbuf) < readSize {
-			cr.wbuf = make([]byte, readSize)
-		}
-		buf := cr.wbuf[:readSize]
-
-		l := len(cr.inbuf)
-		if l > 0 {
-			copy(buf, cr.inbuf)
-			cr.inbuf = nil
-		}
 		var readErr error
-		emptyReads := 0
-		for l < readSize {
-			nr, err := cr.br.Read(buf[l:])
-			if nr < 0 {
-				readErr = ErrNegativeRead
-				break
-			}
-			l += nr
+		if len(cr.outbuf) == 0 {
+			readErr = cr.fillWriteOutbuf(cr.writeBufferSize(n, tot))
+		}
+		if len(cr.outbuf) > 0 {
+			nw, err := cr.writePending(w, n-tot)
+			tot += nw
 			if err != nil {
-				readErr = err
-				break
-			}
-			if nr == 0 {
-				emptyReads++
-				if emptyReads >= maxEmptyReads {
-					readErr = io.ErrNoProgress
-					break
-				}
-			} else {
-				emptyReads = 0
+				return tot, err
 			}
 		}
-		if l == readSize {
-			readErr = nil
-		}
-
-		rem := l % blockSize
-		aligned := l - rem
-		if rem > 0 {
-			copy(cr.block, buf[aligned:l])
-			cr.inbuf = cr.block[:rem]
-			if readErr == io.EOF {
-				readErr = io.ErrUnexpectedEOF
-			}
-		}
-
-		if aligned > 0 {
-			cr.mode.CryptBlocks(buf[:aligned], buf[:aligned])
-			toWrite := aligned
-			if n > 0 && int64(toWrite) > n-tot {
-				toWrite = int(n - tot)
-			}
-			nw, writeErr := w.Write(buf[:toWrite])
-			if nw < 0 || nw > toWrite {
-				cr.outbuf = buf[:aligned]
-				return tot, io.ErrShortWrite
-			}
-			tot += int64(nw)
-			if nw < aligned {
-				if nw == toWrite && aligned-toWrite < len(cr.block) {
-					copy(cr.block, buf[toWrite:aligned])
-					cr.outbuf = cr.block[:aligned-toWrite]
-				} else {
-					cr.outbuf = buf[nw:aligned]
-				}
-			}
-			if writeErr != nil {
-				return tot, writeErr
-			}
-			if nw != toWrite {
-				return tot, io.ErrShortWrite
-			}
-		}
-
 		if readErr != nil {
 			if n < 0 && readErr == io.EOF {
 				return tot, nil
