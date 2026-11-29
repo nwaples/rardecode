@@ -21,6 +21,7 @@ func (cr *cipherBlockReader) fillOutbuf() error {
 	if err != nil {
 		return err
 	}
+	cr.inbuf = nil
 	cr.mode.CryptBlocks(cr.block, cr.block)
 	cr.outbuf = cr.block
 	return nil
