@@ -92,6 +92,7 @@ func (h *blockHeader15) checkCRC() error {
 // archive15 implements archiveBlockReader for RAR 1.5 file format archives
 type archive15 struct {
 	multi     bool // archive is multi-volume
+	split     bool // last file block read continues in the next volume
 	solid     bool // archive is a solid archive
 	encrypted bool
 	oldNaming bool
@@ -396,7 +397,13 @@ func (a *archive15) parseBlockEnd(h *blockHeader15) error {
 	if err != nil {
 		return err
 	}
-	if h.flags&endArcNotLast == 0 || !a.multi {
+	if !a.multi {
+		return io.EOF
+	}
+	// Some archivers never set the "not last volume" flag in the end block.
+	// A file block that is split over to the next volume says there is one,
+	// which is what unrar goes by.
+	if h.flags&endArcNotLast == 0 && !a.split {
 		return io.EOF
 	}
 	return ErrMultiVolume
@@ -493,7 +500,9 @@ func (a *archive15) nextBlock(br *bufVolumeReader) (*fileBlockHeader, error) {
 		}
 		switch h.htype {
 		case blockFile:
-			return a.parseFileHeader(h)
+			f, err := a.parseFileHeader(h)
+			a.split = err == nil && !f.last
+			return f, err
 		case blockService:
 			_, err = a.parseFileHeader(h)
 		case blockEnd:
