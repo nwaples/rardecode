@@ -344,7 +344,7 @@ func (f *packedFileReader) writeToN(w io.Writer, n int64) (int64, error) {
 		if todo > 0 {
 			todo -= l
 		}
-		tot += int64(l)
+		tot += l
 		if err == nil && todo != 0 {
 			err = f.nextBlock()
 		}
