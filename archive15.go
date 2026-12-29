@@ -309,9 +309,15 @@ func (a *archive15) parseFileHeader(h *blockHeader15) (*fileBlockHeader, error) 
 		f.PackedSize = h.dataSize
 		f.UnPackedSize |= int64(b.uint32()) << 32
 		f.UnKnownSize = f.UnPackedSize == -1
+		if f.UnKnownSize {
+			f.UnPackedSize = 0
+		}
+		if f.PackedSize < 0 || f.UnPackedSize < 0 {
+			return nil, ErrCorruptFileHeader
+		}
 	} else if int32(f.UnPackedSize) == -1 {
 		f.UnKnownSize = true
-		f.UnPackedSize = -1
+		f.UnPackedSize = 0
 	}
 	if b.len() < namesize {
 		return nil, ErrCorruptFileHeader

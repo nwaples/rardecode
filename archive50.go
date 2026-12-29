@@ -411,6 +411,11 @@ func (a *archive50) parseFileHeader(h *blockHeader50) (*fileBlockHeader, error) 
 	f.IsDir = flags&file5IsDir > 0
 	f.UnKnownSize = flags&file5UnpSizeUnknown > 0
 	f.UnPackedSize = int64(h.data.uvarint())
+	if f.UnKnownSize {
+		f.UnPackedSize = 0
+	} else if f.UnPackedSize < 0 {
+		return nil, ErrCorruptFileHeader
+	}
 	f.PackedSize = h.dataSize
 	f.Attributes = int64(h.data.uvarint())
 	if flags&file5HasUnixMtime > 0 {
@@ -589,6 +594,9 @@ func (a *archive50) readBlockHeader(r byteReader) (*blockHeader50, error) {
 	}
 	if h.flags&block5HasData > 0 {
 		h.dataSize = int64(b.uvarint())
+		if h.dataSize < 0 {
+			return nil, ErrCorruptBlockHeader
+		}
 	}
 	if b.len() < extraSize {
 		return nil, ErrCorruptBlockHeader
