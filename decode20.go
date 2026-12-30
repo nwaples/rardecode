@@ -153,7 +153,7 @@ func (d *decoder20) fill(dr *decodeReader) error {
 		}
 		return err
 	}
-	if d.size == 0 {
+	if d.size <= 0 {
 		return io.EOF
 	}
 	return nil
