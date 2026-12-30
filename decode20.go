@@ -153,7 +153,8 @@ func (d *decoder20) fill(dr *decodeReader) error {
 		}
 		return err
 	}
-	if d.size == 0 {
+	// A match can run past the end of the file in a corrupt archive.
+	if d.size <= 0 {
 		return io.EOF
 	}
 	return nil
