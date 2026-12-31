@@ -50,13 +50,13 @@ func (d invalidDecoder) fill(dr *decodeReader) error {
 // decodeReader implements io.Reader for decoding compressed data in RAR archives.
 type decodeReader struct {
 	archiveFile
-	tot    int64          // total bytes read from window
-	outbuf []byte         // buffered output
-	buf    []byte         // filter buffer
-	fl     []*filterBlock // list of filters each with offset relative to previous in list
-	dec    decoder        // decoder being used to unpack file
-	err    error          // current decoder error output
-	solid  bool           // archive is solid
+	tot        int64          // total bytes read from window
+	outbuf     []byte         // buffered output
+	filterData []byte         // filter buffer
+	fl         []*filterBlock // list of filters each with offset relative to previous in list
+	dec        decoder        // decoder being used to unpack file
+	err        error          // current decoder error output
+	solid      bool           // archive is solid
 
 	win  []byte // sliding window buffer
 	size int    // win length
@@ -213,60 +213,52 @@ func (d *decodeReader) fill() error {
 	return nil
 }
 
-// bufBytes returns n bytes from the window in a new buffer.
-func (d *decodeReader) bufBytes(n int) ([]byte, error) {
-	if cap(d.buf) < n {
-		d.buf = make([]byte, n)
+// processFilters processes any filters valid at the current read index
+// and sets the output in outbuf.
+func (d *decodeReader) processFilters() error {
+	flen := d.fl[0].length
+
+	if d.filterData == nil || cap(d.filterData) < flen {
+		d.filterData = make([]byte, 0, flen)
 	}
-	// copy into buffer
-	ns := 0
-	for {
-		nn := copy(d.buf[ns:n], d.win[d.r:d.w])
+	defer func() { d.filterData = d.filterData[:0] }()
+
+	for n := flen; n > 0; {
+		if d.r == d.w {
+			if err := d.fill(); err != nil {
+				return err
+			}
+		}
+		nn := min(n, d.w-d.r)
+		d.filterData = append(d.filterData, d.win[d.r:d.r+nn]...)
 		d.r += nn
-		ns += nn
-		if ns == n {
+		n -= nn
+	}
+
+	for len(d.fl) > 0 {
+		f := d.fl[0]
+		if f.offset != 0 {
+			if f.offset < flen {
+				// filter starts in the middle of the current filter block
+				return ErrInvalidFilter
+			}
+			f.offset -= flen
 			break
 		}
-		if err := d.fill(); err != nil {
-			return nil, err
+		if f.length != len(d.filterData) {
+			return ErrInvalidFilter
 		}
-	}
-	return d.buf[:n], nil
-}
-
-// processFilters processes any filters valid at the current read index
-// and returns the output in outbuf.
-func (d *decodeReader) processFilters() ([]byte, error) {
-	f := d.fl[0]
-	flen := f.length
-
-	// get filter input
-	b, err := d.bufBytes(flen)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		d.fl = d.fl[1:]
 		// run filter passing buffer and total bytes read so far
-		b, err = f.filter(b, d.tot)
+		b, err := f.filter(d.filterData, d.tot)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if len(d.fl) == 0 {
-			d.fl = nil
-			return b, nil
-		}
-		// get next filter
-		f = d.fl[0]
-		if f.offset != 0 {
-			// next filter not at current offset
-			f.offset -= flen
-			return b, nil
-		}
-		if f.length != len(b) {
-			return nil, ErrInvalidFilter
-		}
+		d.filterData = b
+		d.fl = d.fl[1:]
 	}
+	d.outbuf = d.filterData
+	d.tot += int64(len(d.outbuf))
+	return nil
 }
 
 // decode fills the window, processes filters and sets outbuf to the current valid output.
@@ -292,28 +284,15 @@ func (d *decodeReader) decode() error {
 	f := d.fl[0]
 	if f.offset < 0 {
 		return ErrInvalidFilter
+	} else if f.offset == 0 {
+		return d.processFilters()
 	}
-	if f.offset > 0 {
-		// filter not at current read index, output bytes before it
-		n = min(f.offset, n)
-		d.outbuf = d.win[d.r : d.r+n]
-		d.r += n
-		f.offset -= n
-		d.tot += int64(n)
-		return nil
-	}
-
-	// process filters at current index
-	var err error
-	d.outbuf, err = d.processFilters()
-	if err != nil {
-		return err
-	}
-	if cap(d.outbuf) > cap(d.buf) {
-		// filter returned a larger buffer, cache it
-		d.buf = d.outbuf
-	}
-	d.tot += int64(len(d.outbuf))
+	// filter not at current read index, output bytes before it
+	n = min(f.offset, n)
+	d.outbuf = d.win[d.r : d.r+n]
+	d.r += n
+	f.offset -= n
+	d.tot += int64(n)
 	return nil
 }
 
