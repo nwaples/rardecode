@@ -216,11 +216,14 @@ func (d *decoder29) readBlockHeader() error {
 			err = d.lz.init(d.br)
 		}
 	}
-	if err == io.EOF {
-		err = ErrDecoderOutOfData
+	if err != nil {
+		if err == io.EOF {
+			return ErrDecoderOutOfData
+		}
+		return err
 	}
 	d.hdrRead = true
-	return err
+	return nil
 }
 
 func (d *decoder29) fill(dr *decodeReader) error {

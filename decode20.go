@@ -123,8 +123,11 @@ func (d *decoder20) readBlockHeader() error {
 		}
 		err = d.lz.init(d.br, d.codeLength[:])
 	}
+	if err != nil {
+		return err
+	}
 	d.hdrRead = true
-	return err
+	return nil
 }
 
 func (d *decoder20) fill(dr *decodeReader) error {
