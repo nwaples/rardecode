@@ -164,8 +164,10 @@ func (d *decodeReader) queueFilter(f *filterBlock) error {
 	if len(d.fl) >= maxQueuedFilters {
 		return ErrTooManyFilters
 	}
-	// make offset relative to read index (from write index)
-	f.offset += d.w - d.r
+	// Make the offset relative to read index (from write index).
+	// If data is being read for the first filter, adjust the offset to include
+	// the partial filter data block.
+	f.offset += d.w - d.r + len(d.filterData)
 	// make offset relative to previous filter in list
 	for _, fb := range d.fl {
 		if f.offset < fb.offset {
