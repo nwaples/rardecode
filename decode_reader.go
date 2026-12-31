@@ -189,16 +189,12 @@ func (d *decodeReader) queueFilter(f *filterBlock) error {
 	return nil
 }
 
-func (d *decodeReader) readErr() error {
-	err := d.err
-	d.err = nil
-	return err
-}
-
 // fill the decodeReader window
 func (d *decodeReader) fill() error {
-	if d.err != nil {
-		return d.readErr()
+	err := d.err
+	if err != nil && !errors.Is(err, io.ErrNoProgress) {
+		d.err = nil
+		return err
 	}
 	if d.w == d.size {
 		// wrap to beginning of buffer
@@ -209,9 +205,18 @@ func (d *decodeReader) fill() error {
 		}
 	}
 	d.err = d.dec.fill(d) // fill window using decoder
-	if d.w == d.r {
-		return d.readErr()
+	if d.w != d.r {
+		return nil
 	}
+	if d.err != nil {
+		err = d.err
+		d.err = nil
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	d.err = io.ErrNoProgress
 	return nil
 }
 
