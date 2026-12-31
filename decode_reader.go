@@ -193,7 +193,6 @@ func (d *decodeReader) queueFilter(f *filterBlock) error {
 func (d *decodeReader) fill() error {
 	err := d.err
 	if err != nil && !errors.Is(err, io.ErrNoProgress) {
-		d.err = nil
 		return err
 	}
 	if d.w == d.size {
@@ -209,9 +208,7 @@ func (d *decodeReader) fill() error {
 		return nil
 	}
 	if d.err != nil {
-		err = d.err
-		d.err = nil
-		return err
+		return d.err
 	}
 	if err != nil {
 		return err
