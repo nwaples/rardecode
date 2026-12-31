@@ -570,6 +570,16 @@ func (l *limitedReader) WriteTo(w io.Writer) (int64, error) {
 	return n, err
 }
 
+func (l *limitedReader) nextFile() (*fileBlockList, error) {
+	if l.archiveFile.currFile().arcSolid {
+		_, err := io.Copy(io.Discard, l)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return l.archiveFile.nextFile()
+}
+
 type limitedReadSeeker struct {
 	limitedReader
 	sr io.Seeker
